@@ -1,0 +1,4 @@
+LIBRARY	"Cell Lookup Robustness"
+EXPORTS
+OBSEPlugin_Query
+OBSEPlugin_Load
