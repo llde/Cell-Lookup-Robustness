@@ -345,7 +345,7 @@ bool OBSEPlugin_Query(const OBSEInterface * obse, PluginInfo * info)
 	// fill out the info structure
 	info->infoVersion = PluginInfo::kInfoVersion;
 	info->name = "Cell Lookup Robustness";
-	info->version = MAKE_OBLIVION_VERSION(1,0,0);
+	info->version = MAKE_OBLIVION_VERSION(1,0,1);
 
 	// version checks
 	if(!obse->isEditor)
@@ -381,6 +381,10 @@ char inipath[] = "Data\\obse\\plugins\\Cell Lookup Robustness.ini";
 bool OBSEPlugin_Load(const OBSEInterface * obse)
 {
 	g_pluginHandle = obse->GetPluginHandle();
+	if(obse->isEditor){
+		_MESSAGE("[INFO] Plugin self-disabled for editor");
+		return true;
+	}
 	char filename[MAX_PATH];
 	char *pch;
 	GetModuleFileNameA(NULL, filename, MAX_PATH);
