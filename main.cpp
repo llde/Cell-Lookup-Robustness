@@ -260,12 +260,37 @@ static bool __fastcall  TESWorldSpace_FindCellInWorlspace_OffsetLookup(TESWorldS
 
 static bool __fastcall  TESObjectCELL_FindInFileFast(TESObjectCELL* This, UInt32 edx ,TESFile* file){
 	if(This->IsInterior()){
-		_MESSAGE("Called for interior. Offset %u File : %s", This->cellData.lighting->unk028, file->name);
+		_MESSAGE("Called for interior %p %s. Offset %08X File : %s. Called from %08X", This, This->GetEditorID(), This->cellData.lighting->unk028, file->name, _ReturnAddress());
 	}
 	else {
-		_MESSAGE("Called");
+		_MESSAGE("Called for Exterior Cell from %08X", _ReturnAddress());
 	}
-	return ThisStdCallRetn<UInt8>(0x004CC5D0, This, file);
+	if((This->flags0 & TESObjectCELL::TESObjectCELL::CellFlags::kFlags0_Interior) == TESObjectCELL::CellFlags::kFlags0_Interior){
+		TESObjectCELLEx::LightingData* lightData = reinterpret_cast<TESObjectCELLEx::LightingData*>(This->cellData.lighting);
+		if(lightData->cellOffset->contains(file->fileIndex)){
+			UInt32 offset= lightData->cellOffset->at(file->fileIndex);
+			if(offset == 0) {
+				_MESSAGE("Offset is 0 but cannot be 0");
+				return false;
+			} 
+			file->JumpToRecord(offset);
+		}
+		else {
+			_MESSAGE("No offset found for Cell and file");
+			return false;
+		}
+	}
+	else {
+		UInt32 x = This->cellData.coords->x,  y = This->cellData.coords->y;
+		TESWorldSpace* world = This->worldSpace;
+		if(world){
+			UInt8 retn = ThisStdCallRetn<UInt8>(0x004EF520, world, file, x,y);
+		} 
+	}
+	bool isGood = file->GetCurrentRecordType() == kFormType_Cell && file->currentRecordInfo.recordID == This->refID;
+	if(isGood) _MESSAGE("Lookup good");
+	else _MESSAGE("Lookup failed");
+	return isGood;
 }
 
 
@@ -273,7 +298,93 @@ static bool __fastcall  TESObjectCELL_LoadForm(TESObjectCELL* This, UInt32 edx ,
 	UInt32 offst = file->currentRecordOffset;
 	return ThisStdCallRetn<UInt8>(0x004CD600 , This, file);
 }
+static UInt32 TESObjectCELL_LoadFormReturnAfterOffsetSave = 0x004CD645; 
+static void __declspec(naked) TESObjectCELL_GeneratePerFileOffset_GetOffsetFromFile(void){
+	__asm {
+		mov eax, [ebx + 0x25C] // TESFile::currentRecordOffset;
+		mov [ebp - 0x8] , eax    // -0x8 == var_8  aka currentRecordOffset in the local var zone
+		jmp [TESObjectCELL_LoadFormReturnAfterOffsetSave]
+	}
+}
 
+//TODO: This is used by TESObjectCELL_CopyFrom too. Check if to add an explicit hook to deallocate the offset map in the case. 
+//It may be not used however...cells are quite static. Maybe cloned cells? they are possible but not that much useful
+static TESObjectCELL::LightingData*  __fastcall TESObjectCELL_ResetCoordOrLight(TESObjectCELL* This){
+	UInt32 retn = (UInt32)_ReturnAddress();
+	_MESSAGE("ResetCoordOrLight called from %08X for %08X %s . %08X", retn, This, This->GetEditorID(),This->cellData.lighting);
+	bool interiorCell = (This->flags0 & TESObjectCELL::CellFlags::kFlags0_Interior) == TESObjectCELL::CellFlags::kFlags0_Interior;
+	UInt32 isAlloc = 0;
+	if(!This->cellData.lighting) {
+		if(interiorCell){
+			This->cellData.lighting = static_cast<TESObjectCELL::LightingData*>(FormHeap_Allocate(sizeof(TESObjectCELL::LightingData)));
+			isAlloc = 1;
+		}
+		else{
+			This->cellData.coords = static_cast<TESObjectCELL::CellCoordinates*>(FormHeap_Allocate(sizeof(TESObjectCELL::CellCoordinates)));
+		}
+	}
+	if(!This->cellData.lighting) return nullptr; // Bail out if allocator fails.
+	if(interiorCell){
+		void* savedUnk028 = This->cellData.lighting->unk028;
+//		_MESSAGE("B %08X %u", This->cellData.lighting->unk028, isAlloc );
+		memset(This->cellData.lighting, 0, sizeof(TESObjectCELL::LightingData));
+		This->cellData.lighting->directionalFade = 1.0f;
+		if(!isAlloc) This->cellData.lighting->unk028 = savedUnk028;
+//		_MESSAGE("A %08X", This->cellData.lighting->unk028 );
+	}
+	else {
+		memset(This->cellData.coords, 0, sizeof(TESObjectCELL::CellCoordinates));
+	}
+	return This->cellData.lighting; //Arbitrary choice of union discriminant
+}
+
+static void __fastcall TESObjectCELL_StoreOffsets(TESObjectCELL* This, UInt32 edx, TESFile* file,  UInt32 offset ){
+	//WE are already in interior cells here
+	TESObjectCELLEx::LightingData* lightData = reinterpret_cast<TESObjectCELLEx::LightingData*>(This->cellData.lighting);
+	if(!lightData->cellOffset){
+		_MESSAGE("Regenerate offsets for CELL %s", This->GetEditorID());
+		lightData->cellOffset = new std::map<UInt8 , UInt32>();
+	}
+	_MESSAGE("CELL %08X %s : Save offset %08X for file  %s", This, This->GetEditorID() , offset ,file->name);
+	lightData->cellOffset->insert_or_assign(file->fileIndex, offset);
+}
+
+static UInt32 TESObjectCELL_LoadFormReturnAfterOffsetStore = 0x004CD92D; 
+
+static void __declspec(naked) TESObjectCELL_GeneratePerFileOffset_SaveNewOffsetInCell(void){
+	__asm {
+		pushad 
+		mov  ecx, [ebp - 0x8] //Stored offset. Saved before continuing the cycle
+		push ecx
+		mov ecx, [ebp + 0x8]  //the TESFile pointer
+		push ecx
+		mov  ecx, edi
+		call TESObjectCELL_StoreOffsets
+		
+	}
+	_MESSAGE("Return to address %08X", _ReturnAddress());
+	__asm {
+		popad
+		jmp [TESObjectCELL_LoadFormReturnAfterOffsetStore]
+	}
+}
+
+static TESObjectCELL* __fastcall TESObjectCELL_Destructor(TESObjectCELL* This, UInt32 edx, bool deallocate){
+	_MESSAGE("call destructor for CELL %08X %s dealloc: %u", This, This->GetEditorID(), deallocate);
+	//TODO THIS NEED TO DEALLOCATE THE NEW MAP TOO. Do this is called only on game shutdown?
+	return ThisStdCallRetn<TESObjectCELL*>(0x004D55E0, This, deallocate);
+}
+
+static bool __fastcall TESObjectCELL_CopyFrom(TESObjectCELL* This, UInt32 edx, TESObjectCELL* other){
+	_MESSAGE("Copy for CELL %08X %s other: %08X  %s", This, This->GetEditorID(), other);
+	return ThisStdCallRetn<bool>(0x004CDFF0, This, other);
+}
+
+//Avoid deleting the cellData
+static void __fastcall TESObjectCELL_DestroyAllComponents(TESObjectCELL* This){
+	_MESSAGE("DestroyAllComponents: Return to address %08X", _ReturnAddress());
+	ThisStdCall(0x0041E450, &This->extraData);
+}
 
 
 void InstallPatches(){
@@ -286,6 +397,10 @@ void InstallPatches(){
 	//The skipped code inside DoPostFixup create and assign offsets to the worldspace. This happens when the worldspace doesn't have an OFST record (or it's prevented loading)  and on ESM and WRLD bounds are inside a certain values (Tamriel IS)
 	// Taking info from the first file were the worldspace is defined (but with the last ecnountered wrld record offset)
 	WriteRelJump(0x004F2E7A, (UInt32)Hook_TESWorldSpace_DoPostFixups );
+
+	// Fast Cell lookup, remove the isMaster requirement. This is a TESObjectCELL, and work for interior and exterior cells.
+	// TODO maybe split checks if the custom routines for either WRLD or interior CELLS are disabled
+	WriteRelJump(0x004CC5DC, 0x004CC5E7);
 
 	/**
 	This code seems to initialize a CELL object based on the data  of the last master in  the LO. In vanilla code theres only 1 ESM.
@@ -320,10 +435,16 @@ void InstallPatches(){
 		//WriteRelJump(0x004EF520, (UInt32)TESWorldSpace_FindCellInWorlspace_NoOffsetLookup ); //Stop the Fast path for Cell Lookup
 	}
 	if(UsePerFileInteriorCellOffset){
+		_MESSAGE("[INFO] Use per-file offsets for interior cells");
 		SafeWrite32(0x00A46A3C , TESObjectCELL_FindInFileFast);
-//		SafeWrite32(0x00A469F0  , TESObjectCELL_LoadForm);
-	//WriteRelJump(0x004CD62A, 0x004CD645);
-		WriteRelJump(0x004CC5DC, 0x004CC5E7);
+		WriteRelJump(0x004CD62A, TESObjectCELL_GeneratePerFileOffset_GetOffsetFromFile);
+		WriteRelJump(0x004CD732, TESObjectCELL_GeneratePerFileOffset_SaveNewOffsetInCell);
+		SafeWrite32(0x00A469E4 , TESObjectCELL_Destructor);
+		SafeWrite32(0x00A46A88, TESObjectCELL_CopyFrom ); //Seems uncalled. In case how should we handle the offset map copy?
+		WriteRelJump(0x004CA710 , TESObjectCELL_ResetCoordOrLight); 
+		SafeWrite8(0x004CD850, 0x24); //XCLL  (lighting data) chunks, read 0x28 byte of data, but only 0x24 byte actually defined in the chunk
+		SafeWrite32(0x00A469EC, TESObjectCELL_DestroyAllComponents ); 
+
 	//TODO Interior CELL LightingData include an Offset for the interior CELL used in TESObjectCELL::FindInFileFast
 	}
 
@@ -345,7 +466,7 @@ bool OBSEPlugin_Query(const OBSEInterface * obse, PluginInfo * info)
 	// fill out the info structure
 	info->infoVersion = PluginInfo::kInfoVersion;
 	info->name = "Cell Lookup Robustness";
-	info->version = MAKE_OBLIVION_VERSION(1,0,1);
+	info->version = MAKE_OBLIVION_VERSION(1,1,0);
 
 	// version checks
 	if(!obse->isEditor)

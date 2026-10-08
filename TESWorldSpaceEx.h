@@ -42,3 +42,20 @@ public:
 	static inline int (__cdecl * CalcExtGroupSubBlockKey)(int x, int y) = (int (__cdecl*)(int,int)) 0x004C97C0;
 
 };
+class TESObjectCELLEx : public TESObjectCELL
+{
+public:
+	struct LightingData
+	{
+		RGBA		ambient;
+		RGBA		directional;
+		RGBA		fog;
+		float		fogNear;
+		float		fogFar;
+		UInt32		rotXY;
+		UInt32		rotZ;
+		float		directionalFade;
+		float		fogClipDistance;
+		std::map<UInt8,UInt32>* 		cellOffset;
+	};
+};

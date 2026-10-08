@@ -11,6 +11,15 @@ struct TESFile
         kFlag_Active =		1 << 3
     };
 
+    enum RecordFlags
+    {
+        // not sure what flags are specific to forms, references, or records, and what is shared
+        kRecordFlags__FormFlags                = 0x000A8EE0, // flag bits copied from forms for form records
+        kRecordFlags__FileFlags                = 0xFF000091, // flag bits copied from files for TES4 records  
+        kRecordFlags_Ignored            = /*0C*/ 0x00001000, // record is ignored during loading
+        kRecordFlags_Compressed         = /*12*/ 0x00040000, // record data is compressed using ZLib.  Note that group records cannot be compressed
+    };
+
     struct	ChunkInfo
     {
         UInt32	type;		// e.g. 'GRUP', 'GLOB', etc
@@ -82,6 +91,10 @@ struct TESFile
     UInt32 currentRecordDCLength; // length of decompressed record data //418
     //TESFile*             unkFile41C; // file this object was cloned from. used for local copies of network files?  COEF also report this member increasing the max size
 
+
+    UInt32 GetCurrentRecordType(){
+        return ThisStdCall(0x004511C0, this);
+    }
 
     bool NextGroup(){
         return ThisStdCall(0x00451580, this);
